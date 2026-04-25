@@ -10,6 +10,8 @@ A Firefox extension that automatically organizes tabs into groups based on URL p
   - **Regular expressions**: Advanced pattern matching (e.g., `.*\.google\.com.*`, `.*(docs|documentation).*`)
 - **Pinned Tabs Control**: Option to include or ignore pinned tabs in grouping (default: ignore pinned tabs)
 - **Tab Placement Control**: Choose where new tabs are placed within groups - at the beginning (first tab) or end (last tab) of the group (default: last tab)
+- **Strict Rules Control**: Choose whether tabs outside configured rules are automatically ungrouped (default: strict rules enabled)
+- **Grouped Tab Regrouping Control**: Choose whether already-grouped tabs can move into matching rule groups (default: regroup grouped tabs enabled)
 - **Customizable Group Names**: Configure custom names for each URL pattern group
 - **Color-Coded Groups**: Choose from 8 different colors for visual organization
 - **Real-time Organization**: Tabs are grouped instantly when navigating to configured patterns
@@ -41,10 +43,12 @@ To install this extension permanently:
 
 1. **Install the Extension**: Follow the installation steps below
 2. **Open Settings**: Click on the extension icon in the toolbar to open the settings popup
-3. **Configure Settings**:
+3. **Configure Settings** in the settings card:
    - **Auto-grouping toggle**: Enable or disable automatic tab grouping
    - **Pinned tabs toggle**: Choose whether to include pinned tabs in grouping (default: ignore pinned tabs)
-   - **Tab placement toggle**: Choose where new tabs are placed within groups - "First tab" places new tabs at the beginning of the group, "Last tab" places them at the end (default: last tab)
+   - **Strict rules toggle**: Choose whether tabs outside configured rules are automatically ungrouped (default: strict rules enabled)
+   - **Regroup grouped tabs toggle**: Choose whether tabs already in a group can move into matching rule groups (default: enabled)
+   - **Tab placement options**: Choose where new tabs are placed within groups - "First tab" places new tabs at the beginning of the group, "Last tab" places them at the end (default: last tab)
 4. **Configure Groups**: 
    - In the "Groups" section, enter a group name (e.g., "Development", "Social Media")
    - Choose a color from the 8 available options
@@ -59,13 +63,14 @@ To install this extension permanently:
 6. **Automatic Grouping**: When you visit a configured pattern:
    - The tab will automatically be moved to the corresponding group
    - If the group doesn't exist in the browser, it will be created with your chosen name and color
-   - Tabs from unconfigured patterns will be ungrouped
+   - Tabs from unconfigured patterns will be ungrouped when Strict rules is enabled
+   - Tabs already in a group can stay in that group when Regroup grouped tabs is disabled
    - Pinned tabs are ignored by default (can be changed in settings)
 7. **Manage Configuration**: 
    - **Edit groups**: Click "Edit" next to any group to modify its name or color in-place
    - **Edit rules**: Click "Edit" next to any rule to modify its pattern, type, or group assignment
    - **Remove groups or rules**: Use the "Remove" buttons (editing makes deletion less necessary)
-   - Use control buttons to regroup all tabs, ungroup all tabs, or toggle auto-grouping
+   - Use control buttons to regroup or ungroup all tabs, and the settings card to switch auto-grouping on or off
 8. **In-Place Editing**: 
    - **Group editing**: Change group names and colors without losing existing rules
    - **Rule editing**: Modify patterns, switch between Simple/Regex types, or reassign to different groups
@@ -172,7 +177,7 @@ The extension uses Firefox's native tab groups API to:
 1. **Monitor Tab Activity**: Listens for tab creation, URL changes, and tab activation
 2. **Extract Hostnames**: Automatically extracts the hostname from tab URLs (removes www. prefix)
 3. **Apply Configurations**: Matches hostnames against user-configured rules
-4. **Manage Groups**: Creates groups with custom names and colors, or ungroups tabs as needed
+4. **Manage Groups**: Creates groups with custom names and colors, ungroups tabs outside configured rules when Strict rules is enabled, and optionally preserves already-grouped tabs
 5. **Persist Settings**: Saves all configurations using Firefox's storage API
 
 ## Icon Generation
@@ -240,7 +245,7 @@ For comprehensive testing of the tab placement feature, see `TESTING_TAB_PLACEME
 #### Quick Test Steps:
 1. Load the extension in Firefox Developer Mode
 2. Open multiple tabs from the same domain (e.g., several GitHub pages)
-3. Test tab placement toggle:
+3. Test tab placement options:
    - Set to "First Tab" - new tabs should appear at the beginning of the group
    - Set to "Last Tab" - new tabs should appear at the end of the group
 4. Verify setting persists across browser restarts
