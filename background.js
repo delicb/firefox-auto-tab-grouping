@@ -8,7 +8,7 @@ let isEnabled = true;
 let ignorePinnedTabs = true; // Default: don't group pinned tabs
 let tabPlacement = 'last'; // Default: place new tabs at the end of the group ('first' or 'last')
 let initialized = false;
-let autogroupcreate = false; // Default: don't auto create groups
+let autogroupcreate = true; // Default: auto create groups
 
 // TOP-LEVEL EVENT LISTENERS (Required by Firefox)
 // These must be registered synchronously at the top level
@@ -26,6 +26,17 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (isEnabled && changeInfo.url) {
     console.log('Tab URL updated:', tab.url);
     handleTabChange(tab);
+  }
+});
+
+browser.tabs.onRemoved.addListener((tabId, changeInfo, tab) => {
+    // no group id.. so cannot update count on just the changing group :/
+    //console.log("remove-"+changeInfo)
+    //console.log(changeInfo)
+  if (!initialized) return;
+  if (isEnabled && changeInfo.url) {
+    //console.log('Tab URL removed:', tab.url);
+    
   }
 });
 
@@ -435,7 +446,12 @@ async function handleTabChange(tab) {
     // Check if tab is already in the correct group
     if (tab.groupId !== -1) {
       const currentGroup = await browser.tabGroups.get(tab.groupId);
-      if (currentGroup.title === groupDef.name) {
+      if (currentGroup.title.split('(')[0].trim() === groupDef.name) {
+          var cnt = await getTabgroupTabsCount(tab.groupId);
+          // update tab count
+          await browser.tabGroups.update(tab.groupId, {
+            title: groupDef.name + " ("+cnt+")"
+          });
         return; // Already in correct group
       }
     }
@@ -450,7 +466,7 @@ async function handleTabChange(tab) {
       // Check if a group with this name exists in this window but we're not tracking it
       try {
         const existingGroups = await browser.tabGroups.query({ windowId: tab.windowId });
-        const matchingGroup = existingGroups.find(group => group.title === groupDef.name);
+        const matchingGroup = existingGroups.find(group => group.title.split('(')[0].trim() === groupDef.name);
         
         if (matchingGroup) {
           // Found existing group in this window, start tracking it
@@ -480,8 +496,9 @@ async function handleTabChange(tab) {
       });
       
       // Update the group with title and color
+      var cnt = await getTabgroupTabsCount(targetTabGroupId);
       await browser.tabGroups.update(targetTabGroupId, {
-        title: groupDef.name,
+        title: groupDef.name + " ("+cnt+")",
         color: groupDef.color
       });
       
@@ -498,12 +515,22 @@ async function handleTabChange(tab) {
       // Position the tab within the group based on tabPlacement setting
       await positionTabInGroup(tab.id, targetTabGroupId);
       
+    var cnt = await getTabgroupTabsCount(targetTabGroupId);
+    // update tab count
+    await browser.tabGroups.update(targetTabGroupId, {
+      title: groupDef.name + " ("+cnt+")"
+    });
+       
       console.log(`Moved tab to existing group "${groupDef.name}" in window ${tab.windowId} for pattern: ${matchingPattern}`);
     }
-
   } catch (error) {
     console.error('Error grouping tab:', error);
   }
+}
+
+async function getTabgroupTabsCount(groupId){
+    const tabs = await browser.tabs.query({groupId: groupId});
+    return tabs.length;
 }
 
 async function positionTabInGroup(tabId, groupId) {
