@@ -8,6 +8,7 @@ let isEnabled = true;
 let ignorePinnedTabs = true; // Default: don't group pinned tabs
 let tabPlacement = 'last'; // Default: place new tabs at the end of the group ('first' or 'last')
 let initialized = false;
+let autogroupcreate = true; // Default: auto create groups
 
 // TOP-LEVEL EVENT LISTENERS (Required by Firefox)
 // These must be registered synchronously at the top level
@@ -28,6 +29,17 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
+browser.tabs.onRemoved.addListener((tabId, changeInfo, tab) => {
+    // no group id.. so cannot update count on just the changing group :/
+    //console.log("remove-"+changeInfo)
+    //console.log(changeInfo)
+  if (!initialized) return;
+  if (isEnabled && changeInfo.url) {
+    //console.log('Tab URL removed:', tab.url);
+    
+  }
+});
+
 browser.tabs.onActivated.addListener((activeInfo) => {
   if (!initialized) return;
   if (isEnabled) {
@@ -42,7 +54,7 @@ browser.tabs.onActivated.addListener((activeInfo) => {
 
 browser.tabGroups.onRemoved.addListener((group) => {
   if (!initialized) return;
-  console.log('Group removed:', group.id);
+  console.log('Group removed:', group.id, group);
   
   // Remove group from tracking across all windows
   for (const [windowId, windowGroups] of activeGroups.entries()) {
@@ -52,7 +64,7 @@ browser.tabGroups.onRemoved.addListener((group) => {
         console.log(`Removed group from window ${windowId} tracking:`, groupId);
         
         // Clean up empty window entries
-        if (windowGroups.size === 0) {
+          if (windowGroups.size === 0) {
           activeGroups.delete(windowId);
         }
         return; // Found and removed, exit
@@ -130,7 +142,7 @@ function extractUrlPattern(url) {
 
 function matchesPattern(url, pattern, patternType = 'simple') {
   if (!url) return false;
-  console.log('Matching URL:', url, 'against pattern:', pattern, 'of type:', patternType);
+  //console.log('Matching URL:', url, 'against pattern:', pattern, 'of type:', patternType);
   if (patternType === 'regex') {
     try {
       // Create regex from pattern string
@@ -149,17 +161,19 @@ function matchesPattern(url, pattern, patternType = 'simple') {
   // If pattern is just hostname (no slash), match hostname exactly
   if (!pattern.includes('/')) {
     const hostname = extractHostname(url);
+      //console.log("hostname === pattern", hostname, pattern)
     return hostname === pattern;
   }
   
   // If pattern includes path, check if URL pattern starts with the pattern
+    console.log("urlPattern.startsWith(pattern)", urlPattern, pattern)
   return urlPattern.startsWith(pattern);
 }
 
 async function loadConfig() {
   try {
-    const result = await browser.storage.local.get(['groupDefinitions', 'patternRules', 'isEnabled', 'ignorePinnedTabs', 'tabPlacement']);
-    
+    const result = await browser.storage.local.get(['groupDefinitions', 'patternRules', 'isEnabled', 'ignorePinnedTabs', 'tabPlacement', 'autogroupcreate']);
+    console.log(result)
     if (result.groupDefinitions) {
       groupDefinitions = new Map(Object.entries(result.groupDefinitions));
     }
@@ -190,17 +204,22 @@ async function loadConfig() {
     if (result.ignorePinnedTabs !== undefined) {
       ignorePinnedTabs = result.ignorePinnedTabs;
     }
+
+      if (result.autogroupcreate !== undefined) {
+          autogroupcreate = result.autogroupcreate;
+      }
     
     if (result.tabPlacement !== undefined) {
       tabPlacement = result.tabPlacement;
     }
     
-    console.log('Configuration loaded:', { 
-      groupCount: groupDefinitions.size, 
-      ruleCount: patternRules.size, 
+    console.log('Configuration loaded:', {
+      groupCount: groupDefinitions.size,
+      ruleCount: patternRules.size,
       isEnabled,
       ignorePinnedTabs,
-      tabPlacement
+        tabPlacement,
+        autogroupcreate
     });
   } catch (error) {
     console.error('Error loading config:', error);
@@ -217,7 +236,8 @@ async function saveConfig() {
       patternRules: patternRulesObj,
       isEnabled: isEnabled,
       ignorePinnedTabs: ignorePinnedTabs,
-      tabPlacement: tabPlacement
+      tabPlacement: tabPlacement,
+        autogroupcreate: autogroupcreate
     });
     console.log('Configuration saved');
   } catch (error) {
@@ -228,66 +248,105 @@ async function saveConfig() {
 async function scanExistingGroups() {
   try {
     console.log('Scanning for existing tab groups...');
-    
-    // Get all existing tab groups
     const existingGroups = await browser.tabGroups.query({});
-    
-    // Clear our current group tracking
     activeGroups.clear();
-    
-    // Group the tab groups by window
-    const groupsByWindow = new Map();
+
     for (const group of existingGroups) {
-      // Get tabs in this group to determine the window
+      const groupTitle = group.title.split('(')[0].trim();
+      if (!groupTitle) continue;
+
+      // 1. Find eksisterende groupId ELLER opret ny regel om morgenen
+      let groupId = [...groupDefinitions.entries()].find(([_, def]) => def.name === groupTitle)?.[0];
+
+      if (!groupId) {
+        groupId = `group_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        groupDefinitions.set(groupId, { name: groupTitle, color: group.color || 'blue' });
+        patternRules.set(groupTitle, { groupId: groupId, type: 'simple' });
+        console.log(`Adopterede eksisterende browser-gruppe: "${groupTitle}" (${groupId})`);
+      }
+
+      // 2. Knyt gruppen til vinduet og opdater eventuelt farven
       const groupTabs = await browser.tabs.query({ groupId: group.id });
       if (groupTabs.length > 0) {
         const windowId = groupTabs[0].windowId;
-        if (!groupsByWindow.has(windowId)) {
-          groupsByWindow.set(windowId, []);
-        }
-        groupsByWindow.get(windowId).push(group);
-      }
-    }
-    
-    // Check each existing group against our group definitions
-    for (const [windowId, windowGroups] of groupsByWindow.entries()) {
-      const windowGroupMap = getWindowGroups(windowId);
-      
-      for (const group of windowGroups) {
-        // Look for a group definition that matches this group's title
-        for (const [groupId, groupDef] of groupDefinitions.entries()) {
-          if (groupDef.name === group.title) {
-            // Found a matching group, track it for this window
-            windowGroupMap.set(groupId, group.id);
-            console.log(`Found existing group "${group.title}" (ID: ${group.id}) in window ${windowId} for groupId: ${groupId}`);
-            
-            // Optionally update the group's color to match our configuration
-            try {
-              await browser.tabGroups.update(group.id, {
-                color: groupDef.color
-              });
-            } catch (error) {
-              console.warn(`Could not update color for group "${group.title}":`, error);
-            }
-            
-            break; // Found a match, move to next group
+        const windowGroupMap = getWindowGroups(windowId);
+        windowGroupMap.set(groupId, group.id);
+
+        const groupDef = groupDefinitions.get(groupId);
+        if (groupDef) {
+          try {
+            await browser.tabGroups.update(group.id, { color: groupDef.color });
+          } catch (error) {
+            console.warn(`Kunne ikke opdatere farve for "${groupTitle}":`, error);
           }
         }
       }
     }
-    
-    let totalGroups = 0;
-    for (const windowGroups of activeGroups.values()) {
-      totalGroups += windowGroups.size;
-    }
-    console.log(`Tracking ${totalGroups} existing groups across ${activeGroups.size} windows`);
+
+    await saveConfig();
     debugLogActiveGroups();
   } catch (error) {
     console.error('Error scanning existing groups:', error);
   }
 }
 
+
+//-- auto tab grouping logic --//
+const colourlist = [
+    "blue",
+    "red",
+    "yellow",
+    "green",
+    "pink",
+    "purple",
+    "cyan",
+    "orange"
+];
+async function autoCreateGroupsAndRules(tab) {
+    try {
+        // Generate unique group ID
+        const groupId = `group_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+        var groupName = extractHostname(tab.url);
+        if (groupName === null || groupName.length === 0) {
+            // did not work for some reason..
+            return;
+        }
+
+        // Generate pattern from URL
+        //var pattern = extractUrlPattern(tab.url);
+        var pattern = groupName;
+
+        // Choose a color
+        var colourIndex = Math.floor(Math.random() * 8);
+        var selectedColor = colourlist[colourIndex];
+        await addGroupDefinition(groupId, groupName, selectedColor);
+        await addPatternRule(pattern, groupId, 'simple');
+
+    } catch (error) {
+        console.error('autoGroupTab failed with:', error);
+    }
+}
+//--
+
 // CORE FUNCTIONALITY
+
+function getPattern(tab) {
+    console.log("getPattern")
+    let matchingPattern = null;
+    let groupId = null;
+    for (const [pattern, ruleData] of patternRules.entries()) {
+        if (matchesPattern(tab.url, pattern, ruleData.type)) {
+            matchingPattern = pattern;
+            groupId = ruleData.groupId;
+            break;
+        }
+    }
+    if (groupId) {
+        return { matchingPattern, groupId };
+    }
+    return null;
+}
 
 async function handleTabChange(tab) {
   if (!tab.url || tab.url.startsWith('about:') || tab.url.startsWith('moz-extension:')) {
@@ -305,24 +364,45 @@ async function handleTabChange(tab) {
   let groupId = null;
   
   // Check all patterns to find a match
-  for (const [pattern, ruleData] of patternRules.entries()) {
-    if (matchesPattern(tab.url, pattern, ruleData.type)) {
-      matchingPattern = pattern;
-      groupId = ruleData.groupId;
-      break;
-    }
-  }
+  //for (const [pattern, ruleData] of patternRules.entries()) {
+  //  if (matchesPattern(tab.url, pattern, ruleData.type)) {
+  //    matchingPattern = pattern;
+  //    groupId = ruleData.groupId;
+  //    break;
+  //  }
+    //}
+    var result = getPattern(tab);
+    groupId = result ? result.groupId : null;
+    matchingPattern = result ? result.matchingPattern : null;
   
   if (!groupId) {
+      console.log("!groupId")
     // No pattern rule found - ungroup the tab if it's in a group
-    if (tab.groupId !== -1) {
-      try {
-        await browser.tabs.ungroup([tab.id]);
-      } catch (error) {
-        console.error('Error ungrouping tab:', error);
+      if (tab.groupId !== -1) {
+          try {
+              console.log("Ungroup - handleTabChange")
+              await browser.tabs.ungroup([tab.id]);
+          } catch (error) {
+              console.error('Error ungrouping tab:', error);
+          }
       }
-    }
-    return;
+
+      if (autogroupcreate) {
+          if (!initialized) {
+              return;
+          }
+          //console.log('Skipping pinned tab:', tab.url);
+          console.log('Create group for url: ', tab.url);
+          await autoCreateGroupsAndRules(tab);
+          result = getPattern(tab);
+          groupId = result ? result.groupId : null;
+          matchingPattern = result ? result.matchingPattern : null;
+          if (!groupId) {
+              return;
+          }
+      } else {
+          return;
+      }
   }
 
   // Get the group definition
@@ -336,7 +416,12 @@ async function handleTabChange(tab) {
     // Check if tab is already in the correct group
     if (tab.groupId !== -1) {
       const currentGroup = await browser.tabGroups.get(tab.groupId);
-      if (currentGroup.title === groupDef.name) {
+      if (currentGroup.title.split('(')[0].trim() === groupDef.name) {
+          var cnt = await getTabgroupTabsCount(tab.groupId);
+          // update tab count
+          await browser.tabGroups.update(tab.groupId, {
+            title: groupDef.name + " ("+cnt+")"
+          });
         return; // Already in correct group
       }
     }
@@ -351,7 +436,10 @@ async function handleTabChange(tab) {
       // Check if a group with this name exists in this window but we're not tracking it
       try {
         const existingGroups = await browser.tabGroups.query({ windowId: tab.windowId });
-        const matchingGroup = existingGroups.find(group => group.title === groupDef.name);
+          console.log("existingGroups: ", existingGroups, groupDef.name)
+          console.log("existingGroup #1", existingGroups.find(group => group.title.startsWith("chat")))
+          console.log("existingGroup #2", existingGroups.find(group => group.title.split('(')[0].trim() === "chat.salainne.com"))
+        const matchingGroup = existingGroups.find(group => group.title.split('(')[0].trim() === groupDef.name);
         
         if (matchingGroup) {
           // Found existing group in this window, start tracking it
@@ -362,7 +450,8 @@ async function handleTabChange(tab) {
           // Update color to match our definition
           try {
             await browser.tabGroups.update(targetTabGroupId, {
-              color: groupDef.color
+              color: groupDef.color,
+                //title: "test"
             });
           } catch (error) {
             console.warn(`Could not update color for existing group "${groupDef.name}":`, error);
@@ -381,8 +470,9 @@ async function handleTabChange(tab) {
       });
       
       // Update the group with title and color
+      var cnt = await getTabgroupTabsCount(targetTabGroupId);
       await browser.tabGroups.update(targetTabGroupId, {
-        title: groupDef.name,
+        title: groupDef.name + " ("+cnt+")",
         color: groupDef.color
       });
       
@@ -399,12 +489,22 @@ async function handleTabChange(tab) {
       // Position the tab within the group based on tabPlacement setting
       await positionTabInGroup(tab.id, targetTabGroupId);
       
+      var cnt = await getTabgroupTabsCount(targetTabGroupId);
+      // update tab count
+      await browser.tabGroups.update(targetTabGroupId, {
+        title: groupDef.name + " ("+cnt+")"
+      });
+       
       console.log(`Moved tab to existing group "${groupDef.name}" in window ${tab.windowId} for pattern: ${matchingPattern}`);
     }
-
   } catch (error) {
     console.error('Error grouping tab:', error);
   }
+}
+
+async function getTabgroupTabsCount(groupId){
+    const tabs = await browser.tabs.query({groupId: groupId});
+    return tabs.length;
 }
 
 async function positionTabInGroup(tabId, groupId) {
@@ -462,6 +562,15 @@ async function toggleIgnorePinnedTabs() {
   return ignorePinnedTabs;
 }
 
+
+async function toggleautogroupcreate() {
+    autogroupcreate = !autogroupcreate;
+    await saveConfig();
+
+    return autogroupcreate;
+}
+
+
 async function setTabPlacement(placement) {
   if (placement !== 'first' && placement !== 'last') {
     throw new Error('Invalid tab placement. Must be "first" or "last"');
@@ -478,6 +587,7 @@ async function ungroupAllTabs() {
     const groupedTabs = tabs.filter(tab => tab.groupId !== -1);
     
     if (groupedTabs.length > 0) {
+        console.log("Ungroup - ungroupAllTabs")
       await browser.tabs.ungroup(groupedTabs.map(tab => tab.id));
     }
     
@@ -533,6 +643,7 @@ async function removeGroupDefinition(groupId) {
         try {
           const group = await browser.tabGroups.get(tab.groupId);
           if (group.title === groupName) {
+              console.log("Ungroup - removeGroupDefinition")
             await browser.tabs.ungroup([tab.id]);
           }
         } catch (error) {
@@ -607,10 +718,12 @@ async function removePatternRule(pattern) {
   await saveConfig();
   
   if (isEnabled && ruleData) {
+      console.log("removePatternRule")
     // Ungroup tabs that no longer have a rule
     const tabs = await browser.tabs.query({});
     for (const tab of tabs) {
       if (matchesPattern(tab.url, pattern, ruleData.type) && tab.groupId !== -1) {
+          console.log("Ungroup - removePatternRule")
         await browser.tabs.ungroup([tab.id]);
       }
     }
@@ -641,10 +754,12 @@ async function updatePatternRule(oldPattern, newPattern, groupId, type = 'simple
   await saveConfig();
   
   if (isEnabled) {
+      console.log("updatePatternRule")
     // Ungroup tabs that matched the old pattern but don't match the new one
     const tabs = await browser.tabs.query({});
     for (const tab of tabs) {
       if (matchesPattern(tab.url, oldPattern) && !matchesPattern(tab.url, newPattern, type) && tab.groupId !== -1) {
+          console.log("Ungroup - updatePatternRule")
         await browser.tabs.ungroup([tab.id]);
       }
     }
@@ -698,6 +813,7 @@ function getGroupConfigs() {
 
 async function initializeExtension() {
   try {
+      initialized = false;
     console.log('Initializing Auto Tab Grouper...');
     
     // Load saved configuration
@@ -712,6 +828,8 @@ async function initializeExtension() {
     // Mark as initialized
     initialized = true;
     
+    // save groupchanges to we do not recreate everything on restart..
+    await saveConfig();
     console.log('Auto Tab Grouper initialized successfully');
   } catch (error) {
     console.error('Error initializing extension:', error);
@@ -721,6 +839,8 @@ async function initializeExtension() {
 // MESSAGE HANDLING
 
 function handleMessage(message, sender, sendResponse) {
+    console.log("Message recieved: ", message)
+    
   switch (message.action) {
     case 'ping':
       // Simple ping to test if background script is responsive
@@ -739,6 +859,15 @@ function handleMessage(message, sender, sendResponse) {
         sendResponse({ error: error.message });
       });
       return true; // Keep message channel open for async response
+
+      case 'toggleautogroupcreate':
+          toggleautogroupcreate().then(autogroupcreate => {
+              sendResponse({ autogroupcreate });
+          }).catch(error => {
+              console.error('Error toggling autogroupcreate state:', error);
+              sendResponse({ error: error.message });
+          });
+          return true; // Keep message channel open for async responsev
       
     case 'toggleIgnorePinnedTabs':
       toggleIgnorePinnedTabs().then(ignorePinnedTabs => {
@@ -759,6 +888,7 @@ function handleMessage(message, sender, sendResponse) {
       return true; // Keep message channel open for async response
       
     case 'ungroup':
+          console.log("Ungroup - handleMessage")
       ungroupAllTabs().then(() => {
         sendResponse({ success: true });
       }).catch(error => {
@@ -785,7 +915,8 @@ function handleMessage(message, sender, sendResponse) {
           configs: getGroupConfigs(),
           groups: getGroupDefinitions(),
           rules: getPatternRules(),
-          initialized: initialized
+        initialized: initialized,
+        autogroupcreate: autogroupcreate
         });
       } catch (error) {
         console.error('Error getting status:', error);
@@ -893,6 +1024,18 @@ function handleMessage(message, sender, sendResponse) {
       sendResponse({ error: 'Unknown action' });
       break;
   }
+}
+
+function removeAllGroupsAndGroupDefinitions(){
+    const groups =  getGroupConfigs();
+    for (const g of groups) {
+      removeGroupConfig(g.pattern);
+    }
+    
+    const groupDefinitions = getGroupDefinitions();
+    for (const gd of groupDefinitions) {
+        removeGroupDefinition(gd.groupId);
+    }
 }
 
 // START THE EXTENSION
